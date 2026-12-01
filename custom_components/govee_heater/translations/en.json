@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Govee Space Heater",
+        "description": "Enter your Govee API key. Every space heater on the account is added. Request a key in the Govee Home app (Profile → Settings → Apply for API Key); see {developer_url}.",
+        "data": {
+          "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "The key Govee emailed you. It is stored in Home Assistant and only sent to Govee."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Enter a new API key",
+        "description": "Govee no longer accepts the saved API key. Enter a current one; see {developer_url}.",
+        "data": {
+          "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Your current Govee API key."
+        }
+      },
+      "reconfigure": {
+        "title": "Change API key",
+        "description": "Replace the Govee API key; see {developer_url}.",
+        "data": {
+          "api_key": "API key"
+        },
+        "data_description": {
+          "api_key": "Your Govee API key."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach Govee. Check your internet connection and try again.",
+      "invalid_auth": "Govee rejected the API key.",
+      "no_heaters": "The key works, but the account has no space heaters.",
+      "unknown": "Govee returned something unexpected. See the log for details."
+    },
+    "abort": {
+      "already_configured": "This API key is already set up.",
+      "reauth_successful": "The API key was updated.",
+      "reconfigure_successful": "The API key was updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Govee Space Heater options",
+        "data": {
+          "scan_interval": "Poll interval"
+        },
+        "data_description": {
+          "scan_interval": "How often each heater's state is read. Govee allows 10,000 requests a day per key, and each heater costs one request per poll."
+        }
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "auto_stop": {
+        "name": "Auto stop"
+      }
+    }
+  },
+  "exceptions": {
+    "auth_failed": {
+      "message": "Govee rejected the API key."
+    },
+    "update_failed": {
+      "message": "Could not read the heaters from Govee: {error}"
+    },
+    "command_failed": {
+      "message": "Govee did not accept the command: {error}"
+    }
+  }
+}
