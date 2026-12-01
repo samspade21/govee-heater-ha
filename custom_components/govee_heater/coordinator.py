@@ -7,7 +7,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -92,18 +92,8 @@ class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
 
     async def _async_update_data(self) -> GoveeHeaterData:
         """Fetch the device list now and then, and every heater's state."""
-        now = dt_util.utcnow()
         try:
-            if (
-                self._heaters_read_at is None
-                or now - self._heaters_read_at >= DEVICE_LIST_INTERVAL
-            ):
-                self._heaters = {
-                    heater.device_id: heater
-                    for raw in await self.client.async_get_devices()
-                    if (heater := Heater.from_api(raw)) is not None
-                }
-                self._heaters_read_at = now
+            await self._async_refresh_heaters()
             heaters = list(self._heaters.values())
             results = await self.client.async_get_states(
                 [(heater.sku, heater.device_id) for heater in heaters]
@@ -126,9 +116,44 @@ class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
             raise _update_failed(errors[0])
         return GoveeHeaterData(heaters=dict(self._heaters), states=states)
 
+    async def _async_refresh_heaters(self) -> None:
+        """Read the device list when it is due, keeping the last good one."""
+        now = dt_util.utcnow()
+        if (
+            self._heaters_read_at is not None
+            and now - self._heaters_read_at < DEVICE_LIST_INTERVAL
+        ):
+            return
+        try:
+            devices = await self.client.async_get_devices()
+        except GoveeAuthError:
+            raise
+        except GoveeError as err:
+            if not self._heaters:
+                raise
+            # The heaters we know can still be polled; try the list next time.
+            _LOGGER.debug("Could not refresh the device list: %s", err)
+            return
+        heaters = {
+            heater.device_id: heater
+            for raw in devices
+            if (heater := Heater.from_api(raw)) is not None
+        }
+        if not heaters and self._heaters:
+            # Far more likely a hiccup than every heater being removed.
+            _LOGGER.debug("Govee listed no heaters; keeping the known ones")
+            return
+        self._heaters = heaters
+        self._heaters_read_at = now
+
     def _with_set_work_mode(self, device_id: str, state: HeaterState) -> HeaterState:
         """Keep a level set from Home Assistant over a stale reported one."""
         reported = state.work_mode
+        if reported is None:
+            # Missing from this answer says nothing about a change elsewhere.
+            if device_id in self._set_work_mode:
+                return replace(state, work_mode=self._set_work_mode[device_id])
+            return state
         previous = self._reported_work_mode.get(device_id, reported)
         self._reported_work_mode[device_id] = reported
         if device_id not in self._set_work_mode:
@@ -138,6 +163,17 @@ class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
             del self._set_work_mode[device_id]
             return state
         return replace(state, work_mode=self._set_work_mode[device_id])
+
+    @callback
+    def async_restore_work_mode(self, device_id: str, work_mode: int) -> None:
+        """Take back a level set before a restart, unless it changed since."""
+        state = self.data.states.get(device_id)
+        if state is None or device_id in self._set_work_mode:
+            return
+        self._set_work_mode[device_id] = work_mode
+        if state.work_mode != work_mode:
+            self.data.states[device_id] = replace(state, work_mode=work_mode)
+            self.async_update_listeners()
 
     async def async_control(
         self,
@@ -201,3 +237,27 @@ class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
             },
             **changes,
         )
+
+    async def async_resend_target(self, heater: Heater) -> None:
+        """Send the current target again, so a new Auto Stop reaches the heater.
+
+        The target is sent in whichever unit it is a whole number in, so the
+        setpoint itself does not move.
+        """
+        state = self.data.states.get(heater.device_id)
+        if state is None or state.target_temperature is None:
+            return
+        reported_unit = UNIT_TO_HA.get(
+            state.temperature_unit, UnitOfTemperature.FAHRENHEIT
+        )
+        target = state.target_temperature
+        candidates = [(target, reported_unit)] + [
+            (TemperatureConverter.convert(target, reported_unit, other), other)
+            for other in (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)
+            if other != reported_unit
+        ]
+        value, unit = next(
+            ((v, u) for v, u in candidates if abs(v - round(v)) < 0.05),
+            candidates[0],
+        )
+        await self.async_set_target(heater, round(value), unit)

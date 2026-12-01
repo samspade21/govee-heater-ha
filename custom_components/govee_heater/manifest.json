@@ -1,6 +1,7 @@
 {
   "domain": "govee_heater",
   "name": "Govee Space Heater",
+  "categories": ["climate.thermostats_heating"],
   "codeowners": ["@samspade21"],
   "config_flow": true,
   "documentation": "https://github.com/samspade21/govee-heater-ha",

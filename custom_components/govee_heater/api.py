@@ -134,7 +134,7 @@ class GoveeClient:
     ) -> None:
         """Send one command to a device."""
         _LOGGER.debug("Sending %s=%s to a %s", instance, value, sku)
-        await self._request(
+        data = await self._request(
             "POST",
             "/device/control",
             {
@@ -143,6 +143,13 @@ class GoveeClient:
                 "capability": {"type": cap_type, "instance": instance, "value": value},
             },
         )
+        # A 200 can still carry a failed command; heat level and Auto Stop
+        # never read back, so this is the only chance to notice.
+        capability = data.get("capability")
+        state = capability.get("state") if isinstance(capability, dict) else None
+        status = state.get("status") if isinstance(state, dict) else None
+        if status != "success":
+            raise GoveeApiError(f"Govee did not apply {instance}: {status!r}")
 
     async def async_get_states(
         self, devices: list[tuple[str, str]], parallel: int = 3

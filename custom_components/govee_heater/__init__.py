@@ -1,5 +1,6 @@
 """The Govee Space Heater integration."""
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_API_KEY, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
@@ -30,9 +31,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GoveeHeaterConfigEntry) 
         for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
             ours = {ident for domain, ident in device.identifiers if domain == DOMAIN}
             if ours and not ours & set(coordinator.data.heaters):
-                registry.async_update_device(
-                    device.id, remove_config_entry_id=entry.entry_id
-                )
+                registry.async_remove_device(device.id)
 
     remove_stale_devices()
     entry.async_on_unload(coordinator.async_add_listener(remove_stale_devices))
@@ -52,6 +51,9 @@ async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: GoveeHeaterConfigEntry, device: dr.DeviceEntry
 ) -> bool:
     """Allow removing a device only once its heater is gone from the account."""
+    if entry.state is not ConfigEntryState.LOADED:
+        # Nothing to check against; a heater still on the account comes back.
+        return True
     heaters = entry.runtime_data.data.heaters
     return not any(
         domain == DOMAIN and ident in heaters for domain, ident in device.identifiers

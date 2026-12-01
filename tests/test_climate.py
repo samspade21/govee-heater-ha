@@ -28,11 +28,11 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_UNAVAILABLE,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, mock_restore_cache
 
 from .conftest import DEN, OFFICE, FakeGovee, advance, heater_device
 
@@ -229,3 +229,36 @@ async def test_heat_level_survives_stale_state(
     govee.states[OFFICE]["workMode"] = {"workMode": 2, "modeValue": 0}
     await advance(hass, freezer, timedelta(seconds=60))
     assert hass.states.get(ENTITY).attributes[ATTR_FAN_MODE] == "medium"
+
+
+async def test_command_not_applied(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, govee: FakeGovee
+) -> None:
+    """A 200 whose capability status is not success is a failure."""
+    govee.control_status = "failed"
+    with pytest.raises(HomeAssistantError, match="did not accept"):
+        await call(hass, SERVICE_SET_FAN_MODE, **{ATTR_FAN_MODE: "high"})
+    assert hass.states.get(ENTITY).attributes[ATTR_FAN_MODE] == "low"
+
+
+async def test_heat_level_restored_after_restart(
+    hass: HomeAssistant, govee: FakeGovee, config_entry: MockConfigEntry, freezer
+) -> None:
+    mock_restore_cache(hass, [State(ENTITY, HVACMode.HEAT, {ATTR_FAN_MODE: "high"})])
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes[ATTR_FAN_MODE] == "high"
+    await advance(hass, freezer, timedelta(seconds=60))
+    assert hass.states.get(ENTITY).attributes[ATTR_FAN_MODE] == "high"
+
+
+async def test_missing_level_keeps_override(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, govee: FakeGovee, freezer
+) -> None:
+    await call(hass, SERVICE_SET_FAN_MODE, **{ATTR_FAN_MODE: "high"})
+    del govee.states[OFFICE]["workMode"]
+    await advance(hass, freezer, timedelta(seconds=60))
+    govee.states[OFFICE]["workMode"] = {"workMode": 1, "modeValue": 0}
+    await advance(hass, freezer, timedelta(seconds=60))
+    assert hass.states.get(ENTITY).attributes[ATTR_FAN_MODE] == "high"

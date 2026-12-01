@@ -167,6 +167,7 @@ class FakeGovee:
         # Path ("devices", "state", "control", or a device id) to an HTTP status.
         self.failures: dict[str, int] = {}
         self.requests: list[str] = []
+        self.control_status = "success"
 
     def fail(self, what: str, status: int) -> None:
         """Make requests for ``what`` fail with ``status`` until cleared."""
@@ -212,7 +213,7 @@ class FakeGovee:
                 "requestId": body["requestId"],
                 "msg": "success",
                 "code": 200,
-                "capability": {**cap, "state": {"status": "success"}},
+                "capability": {**cap, "state": {"status": self.control_status}},
             }
         return 404, {"code": 404, "message": "not found"}
 

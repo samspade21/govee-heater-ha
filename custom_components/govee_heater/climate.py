@@ -3,6 +3,7 @@
 from typing import Any, ClassVar
 
 from homeassistant.components.climate import (
+    ATTR_FAN_MODE,
     ATTR_HVAC_MODE,
     FAN_HIGH,
     FAN_LOW,
@@ -17,6 +18,7 @@ from homeassistant.components.climate import (
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
@@ -52,7 +54,7 @@ async def async_setup_entry(
     )
 
 
-class GoveeHeaterClimate(GoveeHeaterEntity, ClimateEntity):
+class GoveeHeaterClimate(GoveeHeaterEntity, ClimateEntity, RestoreEntity):
     """A Govee space heater."""
 
     _attr_name = None
@@ -89,6 +91,16 @@ class GoveeHeaterClimate(GoveeHeaterEntity, ClimateEntity):
         self._attr_supported_features = features
         self._attr_min_temp = self._from_celsius(heater.min_temp_c, round_up=True)
         self._attr_max_temp = self._from_celsius(heater.max_temp_c, round_up=False)
+
+    async def async_added_to_hass(self) -> None:
+        """Take back the heat level set before a restart; Govee reports a stale one."""
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_state()) is not None and (
+            fan_mode := last.attributes.get(ATTR_FAN_MODE)
+        ) in self._fan_modes:
+            self.coordinator.async_restore_work_mode(
+                self._device_id, self._fan_modes[fan_mode]
+            )
 
     def _from_celsius(self, value: float, *, round_up: bool) -> float:
         """Convert a Celsius limit to a whole degree inside the range."""

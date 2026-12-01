@@ -12,11 +12,16 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_ON,
+    STATE_UNAVAILABLE,
 )
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
 import pytest
-from pytest_homeassistant.common import MockConfigEntry, mock_restore_cache
+from pytest_homeassistant.common import (
+    MockConfigEntry,
+    mock_restore_cache,
+    mock_restore_cache_with_extra_data,
+)
 
 from .conftest import OFFICE, FakeGovee
 
@@ -41,12 +46,12 @@ async def test_turn_on_resends_target(
     hass: HomeAssistant, setup_entry: MockConfigEntry, govee: FakeGovee
 ) -> None:
     await switch(hass, SERVICE_TURN_ON)
-    # 68 F shown as 20 C on a metric install.
+    # Resent as Govee reports it, so nothing is rounded.
     assert govee.controls == [
         (
             OFFICE,
             "targetTemperature",
-            {"temperature": 20, "unit": "Celsius", "autoStop": 1},
+            {"temperature": 68, "unit": "Fahrenheit", "autoStop": 1},
         )
     ]
     assert hass.states.get(SWITCH).state == STATE_ON
@@ -97,3 +102,51 @@ async def test_restores_last_value(
     await hass.async_block_till_done()
     assert hass.states.get(SWITCH).state == STATE_ON
     assert config_entry.runtime_data.auto_stop[OFFICE] is True
+
+
+@pytest.mark.parametrize(
+    ("target", "sent"),
+    [
+        # 71 F is 21.7 C: resending in Celsius would move the setpoint.
+        (71, {"temperature": 71, "unit": "Fahrenheit"}),
+        # 16 C set in the Govee app reads back as 60.8 F.
+        (60.8, {"temperature": 16, "unit": "Celsius"}),
+    ],
+)
+async def test_resend_keeps_setpoint(
+    hass: HomeAssistant,
+    govee: FakeGovee,
+    config_entry: MockConfigEntry,
+    target: float,
+    sent: dict,
+) -> None:
+    govee.states[OFFICE]["targetTemperature"]["targetTemperature"] = target
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    await switch(hass, SERVICE_TURN_ON)
+    assert govee.controls == [(OFFICE, "targetTemperature", {**sent, "autoStop": 1})]
+
+
+async def test_restores_through_unavailable(
+    hass: HomeAssistant, govee: FakeGovee, config_entry: MockConfigEntry
+) -> None:
+    """Shut down while the heater was unavailable: the value is still kept."""
+    mock_restore_cache_with_extra_data(
+        hass, [(State(SWITCH, STATE_UNAVAILABLE), {"auto_stop": True})]
+    )
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(SWITCH).state == STATE_ON
+
+
+async def test_unavailable_state_without_extra_data_is_ignored(
+    hass: HomeAssistant, govee: FakeGovee, config_entry: MockConfigEntry
+) -> None:
+    mock_restore_cache(hass, [State(SWITCH, STATE_UNAVAILABLE)])
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert OFFICE not in config_entry.runtime_data.auto_stop
+    assert hass.states.get(SWITCH).state == STATE_OFF

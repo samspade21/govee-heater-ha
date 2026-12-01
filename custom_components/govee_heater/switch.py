@@ -9,13 +9,12 @@ last value set here is remembered across restarts and assumed to be current.
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.const import STATE_ON, EntityCategory, UnitOfTemperature
+from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
-from homeassistant.util.unit_conversion import TemperatureConverter
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 
-from .const import INSTANCE_TARGET_TEMPERATURE, UNIT_TO_HA
+from .const import INSTANCE_TARGET_TEMPERATURE
 from .coordinator import GoveeHeaterConfigEntry, GoveeHeaterCoordinator
 from .entity import GoveeHeaterEntity, async_add_heater_entities
 
@@ -55,8 +54,23 @@ class GoveeAutoStopSwitch(GoveeHeaterEntity, SwitchEntity, RestoreEntity):
     async def async_added_to_hass(self) -> None:
         """Restore the last value, which Govee cannot tell us."""
         await super().async_added_to_hass()
-        if (last := await self.async_get_last_state()) is not None:
+        # Stored apart from the state, so a restart while the heater was
+        # unavailable does not lose it.
+        if (extra := await self.async_get_last_extra_data()) is not None:
+            value = extra.as_dict().get("auto_stop")
+            if isinstance(value, bool):
+                self.coordinator.auto_stop[self._device_id] = value
+                return
+        if (last := await self.async_get_last_state()) is not None and last.state in (
+            STATE_ON,
+            STATE_OFF,
+        ):
             self.coordinator.auto_stop[self._device_id] = last.state == STATE_ON
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """Keep the value across restarts."""
+        return RestoredExtraData({"auto_stop": self.is_on})
 
     @property
     def is_on(self) -> bool:
@@ -66,23 +80,12 @@ class GoveeAutoStopSwitch(GoveeHeaterEntity, SwitchEntity, RestoreEntity):
     async def _async_set(self, on: bool) -> None:
         previous = self.is_on
         self.coordinator.auto_stop[self._device_id] = on
-        state = self.state_data
-        if state is not None and state.target_temperature is not None:
-            # Auto Stop only reaches the heater along with a target, so send
-            # the current one again.
-            unit = self.hass.config.units.temperature_unit
-            target = TemperatureConverter.convert(
-                state.target_temperature,
-                UNIT_TO_HA.get(state.temperature_unit, UnitOfTemperature.FAHRENHEIT),
-                unit,
-            )
-            try:
-                await self.coordinator.async_set_target(
-                    self.heater, round(target), unit
-                )
-            except Exception:
-                self.coordinator.auto_stop[self._device_id] = previous
-                raise
+        try:
+            # Auto Stop only reaches the heater along with a target.
+            await self.coordinator.async_resend_target(self.heater)
+        except Exception:
+            self.coordinator.auto_stop[self._device_id] = previous
+            raise
         self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:

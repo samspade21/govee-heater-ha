@@ -7,6 +7,7 @@ from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.setup import async_setup_component
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.typing import WebSocketGenerator
 
@@ -95,6 +96,7 @@ async def test_heaters_added_and_removed(
     govee: FakeGovee,
     device_registry: dr.DeviceRegistry,
     freezer,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     govee.devices = [
         heater_device(OFFICE, "Office Heater"),
@@ -111,6 +113,7 @@ async def test_heaters_added_and_removed(
         )
         is None
     )
+    assert "will stop working" not in caplog.text
     assert (
         device_registry.async_get_device_by_identifier(
             (DOMAIN, OFFICE), setup_entry.entry_id
@@ -119,21 +122,65 @@ async def test_heaters_added_and_removed(
     )
 
 
-async def test_empty_device_list_keeps_devices(
+async def test_empty_device_list_keeps_heaters_working(
     hass: HomeAssistant,
     setup_entry: MockConfigEntry,
     govee: FakeGovee,
     device_registry: dr.DeviceRegistry,
     freezer,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    saved = govee.devices
     govee.devices = []
     await advance(hass, freezer, DEVICE_LIST_INTERVAL)
-    assert (
-        device_registry.async_get_device_by_identifier(
-            (DOMAIN, OFFICE), setup_entry.entry_id
-        )
-        is not None
+    assert device_registry.async_get_device_by_identifier(
+        (DOMAIN, OFFICE), setup_entry.entry_id
     )
+    assert hass.states.get("climate.office_heater").state == "heat"
+
+    # The list is read again on the next poll, not six hours later.
+    govee.devices = saved
+    await advance(hass, freezer, POLL)
+    assert govee.requests.count("/user/devices") == 3
+    assert hass.states.get("climate.office_heater").state == "heat"
+    assert "does not generate unique IDs" not in caplog.text
+
+
+async def test_device_list_failure_keeps_polling(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, govee: FakeGovee, freezer
+) -> None:
+    govee.fail("devices", 503)
+    govee.states[OFFICE]["powerSwitch"] = 0
+    await advance(hass, freezer, DEVICE_LIST_INTERVAL)
+    assert hass.states.get("climate.office_heater").state == "off"
+
+
+async def test_remove_device_when_not_loaded(
+    hass: HomeAssistant,
+    govee: FakeGovee,
+    config_entry: MockConfigEntry,
+    device_registry: dr.DeviceRegistry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """A revoked key leaves the entry in setup error; removal must not crash."""
+    config_entry.add_to_hass(hass)
+    device = device_registry.async_get_or_create(
+        config_entry_id=config_entry.entry_id, identifiers={(DOMAIN, OFFICE)}
+    )
+    govee.api_key = "revoked"
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+    assert await async_setup_component(hass, "config", {})
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {
+            "type": "config/device_registry/remove_config_entry",
+            "config_entry_id": config_entry.entry_id,
+            "device_id": device.id,
+        }
+    )
+    assert (await client.receive_json())["success"]
 
 
 async def test_remove_device(
