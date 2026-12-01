@@ -13,7 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
-from .api import GoveeAuthError, GoveeClient, GoveeError
+from .api import GoveeAuthError, GoveeClient, GoveeError, GoveeRateLimitError
 from .const import (
     CAP_TEMPERATURE,
     CONF_SCAN_INTERVAL,
@@ -21,6 +21,8 @@ from .const import (
     DEVICE_LIST_INTERVAL,
     DOMAIN,
     INSTANCE_TARGET_TEMPERATURE,
+    POLL_REQUEST_BUDGET,
+    RATE_LIMIT_BACKOFF,
     UNIT_CELSIUS,
     UNIT_FAHRENHEIT,
     UNIT_TO_HA,
@@ -48,12 +50,21 @@ def _update_failed(err: GoveeError) -> Exception:
         return ConfigEntryAuthFailed(
             translation_domain=DOMAIN, translation_key="auth_failed"
         )
+    retry_after = None
+    if isinstance(err, GoveeRateLimitError):
+        # Out of daily quota: polling on schedule would only keep it empty.
+        retry_after = err.retry_after or RATE_LIMIT_BACKOFF
     return UpdateFailed(
         translation_domain=DOMAIN,
         translation_key="update_failed",
         translation_placeholders={"error": str(err)},
-        retry_after=getattr(err, "retry_after", None),
+        retry_after=retry_after,
     )
+
+
+def min_scan_interval(heater_count: int) -> int:
+    """Return the shortest poll interval that stays within Govee's daily limit."""
+    return -(-heater_count * 86400 // POLL_REQUEST_BUDGET)
 
 
 class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
@@ -68,16 +79,15 @@ class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
         client: GoveeClient,
     ) -> None:
         """Initialize the coordinator."""
+        self._scan_interval: int = config_entry.options.get(
+            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+        )
         super().__init__(
             hass,
             _LOGGER,
             config_entry=config_entry,
             name=DOMAIN,
-            update_interval=timedelta(
-                seconds=config_entry.options.get(
-                    CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-                )
-            ),
+            update_interval=timedelta(seconds=self._scan_interval),
             always_update=False,
         )
         self.client = client
@@ -89,6 +99,8 @@ class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
         self._reported_work_mode: dict[str, int | None] = {}
         self._heaters: dict[str, Heater] = {}
         self._heaters_read_at: datetime | None = None
+        # Heaters whose last read failed, to log the change only once.
+        self._unreadable: set[str] = set()
 
     async def _async_update_data(self) -> GoveeHeaterData:
         """Fetch the device list now and then, and every heater's state."""
@@ -105,15 +117,27 @@ class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
         errors: list[GoveeError] = []
         for heater, result in zip(heaters, results, strict=True):
             if isinstance(result, GoveeError):
-                _LOGGER.debug("Could not read %s: %s", heater.name, result)
+                if heater.device_id not in self._unreadable:
+                    _LOGGER.warning(
+                        "Could not read heater %s: %s", heater.label, result
+                    )
+                    self._unreadable.add(heater.device_id)
                 errors.append(result)
                 states[heater.device_id] = None
             else:
+                if heater.device_id in self._unreadable:
+                    _LOGGER.info("Heater %s can be read again", heater.label)
+                    self._unreadable.discard(heater.device_id)
                 states[heater.device_id] = self._with_set_work_mode(
                     heater.device_id, HeaterState.from_api(result)
                 )
         if heaters and len(errors) == len(heaters):
-            raise _update_failed(errors[0])
+            raise _update_failed(
+                next(
+                    (e for e in errors if isinstance(e, GoveeRateLimitError)),
+                    errors[0],
+                )
+            )
         return GoveeHeaterData(heaters=dict(self._heaters), states=states)
 
     async def _async_refresh_heaters(self) -> None:
@@ -145,6 +169,16 @@ class GoveeHeaterCoordinator(DataUpdateCoordinator[GoveeHeaterData]):
             return
         self._heaters = heaters
         self._heaters_read_at = now
+        interval = max(self._scan_interval, min_scan_interval(len(heaters)))
+        if interval != self._scan_interval:
+            _LOGGER.warning(
+                "Polling %s heaters every %s s would exceed Govee's daily request "
+                "limit; polling every %s s instead",
+                len(heaters),
+                self._scan_interval,
+                interval,
+            )
+        self.update_interval = timedelta(seconds=interval)
 
     def _with_set_work_mode(self, device_id: str, state: HeaterState) -> HeaterState:
         """Keep a level set from Home Assistant over a stale reported one."""

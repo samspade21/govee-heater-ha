@@ -17,7 +17,6 @@ from homeassistant.components.climate import (
     SERVICE_SET_SWING_MODE,
     SERVICE_SET_TEMPERATURE,
     ClimateEntityFeature,
-    HVACAction,
     HVACMode,
 )
 from homeassistant.const import (
@@ -49,7 +48,8 @@ async def test_state_metric(hass: HomeAssistant, setup_entry: MockConfigEntry) -
     """Govee reports Fahrenheit; a metric install sees Celsius."""
     state = hass.states.get(ENTITY)
     assert state.state == HVACMode.HEAT
-    assert state.attributes[ATTR_HVAC_ACTION] == HVACAction.HEATING
+    # Govee cannot tell heating from holding at the target, so no guess.
+    assert ATTR_HVAC_ACTION not in state.attributes
     assert state.attributes[ATTR_TEMPERATURE] == 20.0
     assert state.attributes[ATTR_CURRENT_TEMPERATURE] == 17.8
     assert state.attributes[ATTR_MIN_TEMP] == 5
@@ -126,7 +126,7 @@ async def test_set_temperature_with_mode(
             SERVICE_SET_HVAC_MODE,
             {ATTR_HVAC_MODE: HVACMode.OFF},
             ("powerSwitch", 0),
-            (ATTR_HVAC_ACTION, HVACAction.OFF),
+            (None, HVACMode.OFF),
         ),
         (
             SERVICE_SET_FAN_MODE,
@@ -262,3 +262,19 @@ async def test_missing_level_keeps_override(
     govee.states[OFFICE]["workMode"] = {"workMode": 1, "modeValue": 0}
     await advance(hass, freezer, timedelta(seconds=60))
     assert hass.states.get(ENTITY).attributes[ATTR_FAN_MODE] == "high"
+
+
+async def test_optimistic_state_matches_next_poll(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, govee: FakeGovee, freezer
+) -> None:
+    await call(hass, SERVICE_TURN_OFF)
+    await call(hass, SERVICE_SET_SWING_MODE, **{ATTR_SWING_MODE: "on"})
+    await call(hass, SERVICE_SET_TEMPERATURE, **{ATTR_TEMPERATURE: 22})
+    await call(hass, SERVICE_SET_FAN_MODE, **{ATTR_FAN_MODE: "medium"})
+    before = hass.states.get(ENTITY)
+    await advance(hass, freezer, timedelta(seconds=60))
+    after = hass.states.get(ENTITY)
+    assert after.state == before.state == HVACMode.OFF
+    for key in (ATTR_SWING_MODE, ATTR_TEMPERATURE, ATTR_FAN_MODE):
+        assert after.attributes[key] == before.attributes[key]
+    assert after.attributes[ATTR_TEMPERATURE] == 22

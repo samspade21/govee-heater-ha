@@ -23,7 +23,7 @@
       },
       "reconfigure": {
         "title": "Change API key",
-        "description": "Replace the Govee API key; see {developer_url}.",
+        "description": "Replace the Govee API key. It must be for the same Govee account; see {developer_url}.",
         "data": {
           "api_key": "API key"
         },
@@ -41,7 +41,8 @@
     "abort": {
       "already_configured": "This API key is already set up.",
       "reauth_successful": "The API key was updated.",
-      "reconfigure_successful": "The API key was updated."
+      "reconfigure_successful": "The API key was updated.",
+      "wrong_account": "That key belongs to a different Govee account (none of its heaters match). Add it as a new entry instead."
     }
   },
   "options": {
@@ -53,8 +54,12 @@
         },
         "data_description": {
           "scan_interval": "How often each heater's state is read. Govee allows 10,000 requests a day per key, and each heater costs one request per poll."
-        }
+        },
+        "description": "With {heaters} heaters, the shortest interval that stays within Govee's daily limit is {shortest} s."
       }
+    },
+    "error": {
+      "too_frequent": "Too often for Govee's daily request limit. Use {shortest} s or more."
     }
   },
   "entity": {

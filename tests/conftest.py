@@ -209,6 +209,8 @@ class FakeGovee:
         if path == "/device/control":
             cap = payload["capability"]
             self.controls.append((device, cap["instance"], cap["value"]))
+            if self.control_status == "success":
+                self._apply(device, cap["instance"], cap["value"])
             return 200, {
                 "requestId": body["requestId"],
                 "msg": "success",
@@ -216,6 +218,20 @@ class FakeGovee:
                 "capability": {**cap, "state": {"status": self.control_status}},
             }
         return 404, {"code": 404, "message": "not found"}
+
+    def _apply(self, device: str, instance: str, value: Any) -> None:
+        """Change the state the way the real API reports a command."""
+        values = self.states[device]
+        if instance in ("powerSwitch", "oscillationToggle"):
+            values[instance] = value
+        elif instance == "targetTemperature":
+            # Read back in Fahrenheit whatever unit was sent; Auto Stop is
+            # never reported.
+            temp = value["temperature"]
+            if value["unit"] == "Celsius":
+                temp = round(temp * 9 / 5 + 32, 1)
+            values[instance] = {"unit": "Fahrenheit", "targetTemperature": temp}
+        # workMode: accepted, but the reported level never changes.
 
 
 async def advance(hass: HomeAssistant, freezer, interval: timedelta) -> None:

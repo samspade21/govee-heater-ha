@@ -93,15 +93,16 @@ async def test_without_target_only_remembers(
     assert hass.states.get(SWITCH).state == STATE_ON
 
 
+@pytest.mark.parametrize("last", [STATE_ON, STATE_OFF])
 async def test_restores_last_value(
-    hass: HomeAssistant, govee: FakeGovee, config_entry: MockConfigEntry
+    hass: HomeAssistant, govee: FakeGovee, config_entry: MockConfigEntry, last: str
 ) -> None:
-    mock_restore_cache(hass, [State(SWITCH, STATE_ON)])
+    mock_restore_cache(hass, [State(SWITCH, last)])
     config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get(SWITCH).state == STATE_ON
-    assert config_entry.runtime_data.auto_stop[OFFICE] is True
+    assert hass.states.get(SWITCH).state == last
+    assert config_entry.runtime_data.auto_stop[OFFICE] is (last == STATE_ON)
 
 
 @pytest.mark.parametrize(

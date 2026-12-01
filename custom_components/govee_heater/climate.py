@@ -12,7 +12,6 @@ from homeassistant.components.climate import (
     SWING_ON,
     ClimateEntity,
     ClimateEntityFeature,
-    HVACAction,
     HVACMode,
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
@@ -128,13 +127,6 @@ class GoveeHeaterClimate(GoveeHeaterEntity, ClimateEntity, RestoreEntity):
         if (state := self.state_data) is None or state.power is None:
             return None
         return HVACMode.HEAT if state.power else HVACMode.OFF
-
-    @property
-    def hvac_action(self) -> HVACAction | None:
-        """Return off or heating; Govee does not report idle."""
-        if (mode := self.hvac_mode) is None:
-            return None
-        return HVACAction.HEATING if mode is HVACMode.HEAT else HVACAction.OFF
 
     @property
     def native_current_temperature(self) -> float | None:

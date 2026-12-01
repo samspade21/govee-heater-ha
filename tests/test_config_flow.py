@@ -12,7 +12,7 @@ from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
 from custom_components.govee_heater.config_flow import key_id
 from custom_components.govee_heater.const import API_BASE, CONF_SCAN_INTERVAL, DOMAIN
 
-from .conftest import API_KEY, FakeGovee
+from .conftest import API_KEY, FakeGovee, heater_device, initial_state
 
 NEW_KEY = "11111111-test-key-1111-111111111111"
 
@@ -147,3 +147,54 @@ async def test_options_flow(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert setup_entry.options == {CONF_SCAN_INTERVAL: 120}
     assert setup_entry.runtime_data.update_interval.total_seconds() == 120
+
+
+async def test_reauth_with_no_heaters(
+    hass: HomeAssistant, govee: FakeGovee, setup_entry: MockConfigEntry
+) -> None:
+    """A working key is accepted even while the account has no heaters."""
+    govee.api_key = NEW_KEY
+    govee.devices = govee.devices[2:]
+    result = await setup_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: NEW_KEY}
+    )
+    assert result["reason"] == "reauth_successful"
+
+
+@pytest.mark.parametrize("start", ["start_reauth_flow", "start_reconfigure_flow"])
+async def test_new_key_for_other_account(
+    hass: HomeAssistant, govee: FakeGovee, setup_entry: MockConfigEntry, start: str
+) -> None:
+    govee.api_key = NEW_KEY
+    govee.devices = [heater_device("AA:BB:CC:DD:EE:FF:00:77", "Elsewhere")]
+    govee.states["AA:BB:CC:DD:EE:FF:00:77"] = initial_state()
+    result = await getattr(setup_entry, start)(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: NEW_KEY}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_account"
+    assert setup_entry.data == {CONF_API_KEY: API_KEY}
+
+
+async def test_options_flow_rejects_too_frequent(
+    hass: HomeAssistant, govee: FakeGovee, config_entry: MockConfigEntry
+) -> None:
+    for n in range(3, 11):
+        device = f"AA:BB:CC:DD:EE:FF:00:{n:02d}"
+        govee.devices.append(heater_device(device, f"Heater {n}"))
+        govee.states[device] = initial_state()
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    assert result["description_placeholders"] == {"heaters": "10", "shortest": "108"}
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_SCAN_INTERVAL: 60}
+    )
+    assert result["errors"] == {CONF_SCAN_INTERVAL: "too_frequent"}
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_SCAN_INTERVAL: 120}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY

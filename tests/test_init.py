@@ -11,7 +11,11 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 from pytest_homeassistant.typing import WebSocketGenerator
 
-from custom_components.govee_heater.const import DEVICE_LIST_INTERVAL, DOMAIN
+from custom_components.govee_heater.const import (
+    DEVICE_LIST_INTERVAL,
+    DOMAIN,
+    RATE_LIMIT_BACKOFF,
+)
 
 from .conftest import DEN, OFFICE, FakeGovee, advance, heater_device, initial_state
 
@@ -82,12 +86,66 @@ async def test_all_heaters_failing(
     assert hass.states.get("climate.den_heater").state == STATE_UNAVAILABLE
 
 
-async def test_rate_limited(
+async def test_rate_limited_backs_off(
     hass: HomeAssistant, setup_entry: MockConfigEntry, govee: FakeGovee, freezer
 ) -> None:
+    """Out of quota with no Retry-After: wait before polling again."""
     govee.fail("state", 429)
     await advance(hass, freezer, POLL)
     assert hass.states.get("climate.office_heater").state == STATE_UNAVAILABLE
+
+    govee.failures.clear()
+    polled = govee.requests.count("/device/state")
+    await advance(hass, freezer, POLL * 5)
+    assert govee.requests.count("/device/state") == polled
+    await advance(hass, freezer, timedelta(seconds=RATE_LIMIT_BACKOFF))
+    assert govee.requests.count("/device/state") > polled
+    assert hass.states.get("climate.office_heater").state == "heat"
+
+
+async def test_one_heater_rate_limited_keeps_others(
+    hass: HomeAssistant, setup_entry: MockConfigEntry, govee: FakeGovee, freezer
+) -> None:
+    govee.fail(OFFICE, 429)
+    await advance(hass, freezer, POLL)
+    assert hass.states.get("climate.office_heater").state == STATE_UNAVAILABLE
+    assert hass.states.get("climate.den_heater").state == "heat"
+
+
+async def test_unreadable_heater_logged_once(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    govee: FakeGovee,
+    freezer,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    govee.fail(OFFICE, 500)
+    await advance(hass, freezer, POLL)
+    await advance(hass, freezer, POLL)
+    assert caplog.text.count("Could not read heater") == 1
+    govee.failures.clear()
+    await advance(hass, freezer, POLL)
+    assert "can be read again" in caplog.text
+    # Logs name heaters by model and ID suffix, never by their given name.
+    assert "Office Heater" not in caplog.text
+
+
+async def test_poll_interval_raised_for_many_heaters(
+    hass: HomeAssistant,
+    govee: FakeGovee,
+    config_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Ten heaters every 60 s would be 14,400 requests a day."""
+    for n in range(3, 11):
+        device = f"AA:BB:CC:DD:EE:FF:00:{n:02d}"
+        govee.devices.append(heater_device(device, f"Heater {n}"))
+        govee.states[device] = initial_state()
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.runtime_data.update_interval == timedelta(seconds=108)
+    assert "daily request limit" in caplog.text
 
 
 async def test_heaters_added_and_removed(
@@ -205,3 +263,24 @@ async def test_remove_device(
     response = await client.receive_json()
     # Still on the account, so it would just come back.
     assert not response["success"]
+
+
+async def test_remove_device_gone_from_account(
+    hass: HomeAssistant,
+    setup_entry: MockConfigEntry,
+    device_registry: dr.DeviceRegistry,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    gone = device_registry.async_get_or_create(
+        config_entry_id=setup_entry.entry_id, identifiers={(DOMAIN, NEW)}
+    )
+    assert await async_setup_component(hass, "config", {})
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {
+            "type": "config/device_registry/remove_config_entry",
+            "config_entry_id": setup_entry.entry_id,
+            "device_id": gone.id,
+        }
+    )
+    assert (await client.receive_json())["success"]

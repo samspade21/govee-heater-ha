@@ -34,6 +34,8 @@ hours (or right away after reloading the integration).
   keeps reporting the old one. Home Assistant keeps showing the level you set
   until the reported level changes (for example from the Govee app). A change
   made on the heater itself may not show up.
+- No heating/idle status: Govee doesn't say whether the heater is heating or
+  holding at the target, so the climate entity doesn't report an action.
 - Govee reports temperatures in Fahrenheit; they are converted to your Home
   Assistant unit. Targets are whole degrees in your unit.
 
@@ -60,19 +62,26 @@ Copy `custom_components/govee_heater` into your Home Assistant
 
 If Govee stops accepting the key (for example after you request a new one),
 Home Assistant asks for the new key. You can also change it any time with
-**Reconfigure**.
+**Reconfigure**. A new key must be for the same Govee account: a key whose
+heaters don't match the ones already set up is refused. Add another account
+as a separate entry.
 
 ### Options
 
 - **Poll interval** (default 60 s). Govee allows **10,000 requests per day per
   key**. Each heater costs one request per poll: at 60 s that is 1,440 a day
-  per heater, so six heaters is the practical limit at the default. Commands
-  you send count too.
+  per heater. Commands you send count too. Intervals that would use more than
+  8,000 requests a day are refused, and if heaters are added later the
+  interval is raised automatically (with a warning in the log).
+- If Govee reports the daily limit is used up, polling pauses for 15 minutes
+  (or as long as Govee asks).
 
 ## Privacy
 
 The API key is stored in Home Assistant and only sent to Govee. Diagnostics
 redact the key, device IDs (which contain the MAC address) and device names.
+Log messages name heaters by model and the last few characters of the device
+ID, not by their name.
 
 ## Development
 

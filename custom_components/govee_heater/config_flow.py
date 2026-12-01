@@ -12,7 +12,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import callback
-from homeassistant.helpers import selector
+from homeassistant.helpers import device_registry as dr, selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 import probatio
 
@@ -24,7 +24,7 @@ from .const import (
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
 )
-from .coordinator import GoveeHeaterConfigEntry
+from .coordinator import GoveeHeaterConfigEntry, min_scan_interval
 from .models import Heater
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,10 +70,7 @@ class GoveeHeaterConfigFlow(ConfigFlow, domain=DOMAIN):
         except GoveeError:
             _LOGGER.exception("Unexpected response from the Govee API")
             return {"base": "unknown"}, []
-        heaters = [h for raw in devices if (h := Heater.from_api(raw)) is not None]
-        if not heaters:
-            return {"base": "no_heaters"}, []
-        return {}, heaters
+        return {}, [h for raw in devices if (h := Heater.from_api(raw)) is not None]
 
     @override
     async def async_step_user(
@@ -85,7 +82,9 @@ class GoveeHeaterConfigFlow(ConfigFlow, domain=DOMAIN):
             api_key = user_input[CONF_API_KEY].strip()
             await self.async_set_unique_id(key_id(api_key))
             self._abort_if_unique_id_configured()
-            errors, _ = await self._async_validate(api_key)
+            errors, heaters = await self._async_validate(api_key)
+            if not errors and not heaters:
+                errors = {"base": "no_heaters"}
             if not errors:
                 return self.async_create_entry(
                     title=TITLE, data={CONF_API_KEY: api_key}
@@ -136,7 +135,24 @@ class GoveeHeaterConfigFlow(ConfigFlow, domain=DOMAIN):
                 for other in self._async_current_entries(include_ignore=False)
             ):
                 return self.async_abort(reason="already_configured")
-            errors, _ = await self._async_validate(api_key)
+            errors, heaters = await self._async_validate(api_key)
+            known = {
+                ident
+                for device in dr.async_entries_for_config_entry(
+                    dr.async_get(self.hass), entry.entry_id
+                )
+                for domain, ident in device.identifiers
+                if domain == DOMAIN
+            }
+            # The key is all that identifies an account, so tell accounts apart
+            # by their heaters: a different account would remove ours.
+            if (
+                not errors
+                and known
+                and heaters
+                and not known & {heater.device_id for heater in heaters}
+            ):
+                return self.async_abort(reason="wrong_account")
             if not errors:
                 return self.async_update_reload_and_abort(
                     entry, unique_id=unique_id, data={CONF_API_KEY: api_key}
@@ -166,10 +182,15 @@ class GoveeHeaterOptionsFlow(OptionsFlowWithReload):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the options."""
+        errors: dict[str, str] = {}
+        heater_count = len(self.config_entry.runtime_data.data.heaters)
+        shortest = max(MIN_SCAN_INTERVAL, min_scan_interval(heater_count))
         if user_input is not None:
-            return self.async_create_entry(
-                data={CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL])}
-            )
+            interval = int(user_input[CONF_SCAN_INTERVAL])
+            if interval < shortest:
+                errors[CONF_SCAN_INTERVAL] = "too_frequent"
+            else:
+                return self.async_create_entry(data={CONF_SCAN_INTERVAL: interval})
 
         schema = probatio.Schema(
             {
@@ -188,10 +209,16 @@ class GoveeHeaterOptionsFlow(OptionsFlowWithReload):
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
                 schema,
-                {
+                user_input
+                or {
                     CONF_SCAN_INTERVAL: self.config_entry.options.get(
                         CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
                     )
                 },
             ),
+            errors=errors,
+            description_placeholders={
+                "heaters": str(heater_count),
+                "shortest": str(shortest),
+            },
         )

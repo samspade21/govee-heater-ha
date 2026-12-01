@@ -62,6 +62,11 @@ class Heater:
     # Lowercase mode name ("low") to the value Govee expects (1).
     work_modes: dict[str, int]
 
+    @property
+    def label(self) -> str:
+        """Name the heater in logs without its user-given name."""
+        return f"{self.sku} ...{self.device_id[-5:]}"
+
     @classmethod
     def from_api(cls, raw: dict[str, Any]) -> Heater | None:
         """Build a heater, or return None for other devices and bad entries."""

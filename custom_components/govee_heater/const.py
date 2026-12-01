@@ -45,5 +45,11 @@ DEFAULT_SCAN_INTERVAL: Final = 60
 MIN_SCAN_INTERVAL: Final = 30
 MAX_SCAN_INTERVAL: Final = 3600
 
+# Requests a day the poll may use, leaving room for commands and the device
+# list within Govee's 10,000.
+POLL_REQUEST_BUDGET: Final = 8000
+# Wait before polling again after a rate limit that gave no Retry-After.
+RATE_LIMIT_BACKOFF: Final = 900
+
 # How often the device list is read again to pick up added or removed heaters.
 DEVICE_LIST_INTERVAL: Final = timedelta(hours=6)

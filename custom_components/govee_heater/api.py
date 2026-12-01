@@ -161,7 +161,7 @@ class GoveeClient:
             async with limiter:
                 try:
                     return await self.async_get_state(sku, device)
-                except GoveeAuthError, GoveeRateLimitError:
+                except GoveeAuthError:
                     raise
                 except GoveeError as err:
                     return err
